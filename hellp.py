@@ -179,8 +179,31 @@ def main():
         # 只提交一次，未确认奖励类型时不重试。
         stage = "提交领取流量签到"
         submit.click()
-        stage = "等待签到结果（已点击，尚未确认）"
-        if "时长" in wait.until(reward_result):
+        # 等待网站自行完成安全验证；不尝试绕过或操作验证码。
+        stage = "等待安全验证并启用确认签到（尚未确认提交）"
+        def confirmation_or_done(d):
+            result = reward_result(d)
+            if result:
+                return result
+            buttons = d.find_elements(
+                By.XPATH, "//button[normalize-space(.)='确认签到']"
+            )
+            for button in buttons:
+                if (button.is_displayed() and button.is_enabled()
+                        and button.get_attribute("aria-disabled") != "true"
+                        and "disabled" not in (button.get_attribute("class") or "").split()):
+                    return button
+            return False
+
+        outcome = WebDriverWait(
+            driver, 90, ignored_exceptions=(StaleElementReferenceException,)
+        ).until(confirmation_or_done)
+        if not isinstance(outcome, str):
+            stage = "确认签到（已提交，等待结果）"
+            outcome.click()
+            stage = "等待签到结果（已确认提交）"
+            outcome = wait.until(reward_result)
+        if "时长" in outcome:
             raise RuntimeError("页面返回时长奖励，与所选流量不符，请检查用户中心。")
         print("签到完成，页面已确认领取流量。")
 
