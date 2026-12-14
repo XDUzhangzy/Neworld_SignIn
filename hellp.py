@@ -16,7 +16,7 @@ chrome_options.add_argument('--headless')
 chrome_options.add_argument('--disable-gpu')
 
 # action linux服务器驱动地址
-# 不指定仓库里的 chromedriver；由 Selenium Manager 匹配当前 Chrome
+# 不指定仓库里的旧 chromedriver，由 Selenium Manager 匹配当前 Chrome
 driver = webdriver.Chrome(options=chrome_options)  # Chrome浏览器
 
 # driver = webdriver.Chrome(options=chrome_options)  # Selenium Manager 自动管理驱动
@@ -57,7 +57,7 @@ try:
 
     time.sleep(1)
 
-    # 登录按钮：优先尝试旧 id，再尝试标准 submit 按钮
+    # 登录按钮：优先尝试旧 id，再尝试标准 submit 按钮和常见按钮文字
     login_buttons = driver.find_elements(By.ID, "login")
 
     if not login_buttons:
@@ -66,7 +66,6 @@ try:
             "button[type='submit'], input[type='submit']"
         )
 
-    # 如果仍没找到，尝试常见登录按钮文字
     if not login_buttons:
         for button in driver.find_elements(By.TAG_NAME, "button"):
             button_text = button.text.strip().lower()
@@ -75,7 +74,6 @@ try:
                 break
 
     if not login_buttons:
-        # 只输出页面和按钮元数据用于排查，不输出表单值或凭据
         print("未找到登录按钮。")
         print("当前页面：", driver.current_url)
         print("页面标题：", driver.title)
@@ -87,28 +85,48 @@ try:
                         "text": button.text.strip(),
                         "id": button.get_attribute("id"),
                         "type": button.get_attribute("type"),
-                        "name": button.get_attribute("name"),
                     }
                     for button in driver.find_elements(By.TAG_NAME, "button")
                 ],
                 ensure_ascii=False,
             ),
         )
-        raise RuntimeError("登录按钮定位失败，请根据按钮信息更新选择器。")
+        raise RuntimeError("登录按钮定位失败，请检查页面结构。")
 
     wait.until(EC.element_to_be_clickable(login_buttons[0])).click()
 
     # 等待登录请求完成
-    time.sleep(3)
+    time.sleep(5)
 
     driver.refresh()  # 刷新页面
 
     driver.refresh()  # 刷新页面
+
+    # 等待刷新后的页面完成加载
+    time.sleep(5)
 
     # time.sleep(5)
 
     # buttons = driver.find_element(By.XPATH, "//button[@id='checkin']")
     # print('buttons', buttons)
+
+    # 输出页面地址、标题和按钮属性用于排查签到按钮定位问题
+    print("当前页面：", driver.current_url)
+    print("页面标题：", driver.title)
+    print(
+        "按钮信息：",
+        json.dumps(
+            [
+                {
+                    "text": button.text.strip(),
+                    "id": button.get_attribute("id"),
+                    "type": button.get_attribute("type"),
+                }
+                for button in driver.find_elements(By.TAG_NAME, "button")
+            ],
+            ensure_ascii=False,
+        ),
+    )
 
     checkin_button = wait.until(
         EC.element_to_be_clickable((By.ID, "checkin"))
