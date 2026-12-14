@@ -1,55 +1,40 @@
-# This workflows will upload a Python Package using Twine when a release is created
-# For more information see: https://help.github.com/en/actions/language-and-framework-guides/using-python-with-github-actions#publishing-to-package-registries
-
 name: Neworld
 
 on:
-  # push: # push触发
-  
-  workflow_dispatch: # 手动触发
-  schedule: # 计划任务触发
-    - cron: '05 20 * * *' 
-    # cron表达式，时区是UTC时间，比我们早8小时，要用我们的时间减去8小时后填上去，如上所表示的是每天09点
-    # 建议每个人都修改下时间！不要使用默认时间！最好不要设定在整点，错开峰值，避免大量G站同一个IP在相同时间去请求B站接口，导致IP被禁！
+  workflow_dispatch:
+  schedule:
+    # 每天 UTC 20:05，即北京时间次日 04:05。
+    - cron: '05 20 * * *'
+
+permissions:
+  contents: read
+
+# 避免手动执行与定时任务同时提交签到。
+concurrency:
+  group: neworld-signin
+  cancel-in-progress: false
 
 jobs:
   run-Neworld-tool:
-
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
     steps:
-    # 输出IP
-    - name: IP
-      run: sudo curl ifconfig.me
-      
-    # 设置服务器时区为东八区 
-    - name: Set time zone
-      run: sudo timedatectl set-timezone 'Asia/Shanghai'
-      
-    # 检出
-    - name: Checkout
-      uses: actions/checkout@v2
-    
-    # Python 环境
-    - uses: actions/checkout@v2
-    - name: Set up Python
-      uses: actions/setup-python@v2
-      with:
-        python-version: '3.x'
-    - name: Install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y google-chrome-stable
-        sudo pip install pyvirtualdisplay;
-        python -m pip install --upgrade pip
-        pip install setuptools wheel twine
-        pip install selenium
-        whereis  chromedriver
-        cd /home/runner/work/Neworld_SignIn/Neworld_SignIn/driver
-        sudo chmod +x chromedriver
-    - name: Build and publish
-      env:
-         USERNAME: ${{ secrets.USERNAME }}
-         PASSWORD: ${{ secrets.PASSWORD }}
-      run: |
-        python hellp.py
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.15'
+
+      # GitHub 的 Ubuntu 镜像已提供 Chrome 和 ChromeDriver。
+      - name: Install Selenium
+        run: python -m pip install selenium==4.55.0
+
+      - name: Neworld check-in
+        env:
+          USERNAME: ${{ secrets.USERNAME }}
+          PASSWORD: ${{ secrets.PASSWORD }}
+        run: python hellp.py
