@@ -1,158 +1,113 @@
-from selenium import webdriver
-import time
-import json
 import os
+from urllib.parse import urlsplit
 
+from selenium import webdriver
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
 
-# 虚拟出Chrome界面
-chrome_options = webdriver.ChromeOptions()
-chrome_options.add_argument('--no-sandbox')
-chrome_options.add_argument('--window-size=1420,1080')
-chrome_options.add_argument('--headless')
-chrome_options.add_argument('--disable-gpu')
-
-# action linux服务器驱动地址
-# 不指定仓库内的旧 chromedriver，由 Selenium Manager 匹配当前 Chrome
-driver = webdriver.Chrome(options=chrome_options)  # Chrome浏览器
-
-# driver = webdriver.Chrome(options=chrome_options)  # Selenium Manager 自动管理驱动
-
-# windows 系统驱动路径
-# Windows 本地运行时也可以使用 Selenium Manager 自动管理驱动
+def checkin_state(driver):
+    # 页面可能同时保留两个按钮，只有可见的按钮才代表当前状态。
+    for button in driver.find_elements(By.ID, "check-in-done"):
+        if button.is_displayed():
+            return "done"
+    for button in driver.find_elements(By.ID, "check-in"):
+        if button.is_displayed() and button.is_enabled():
+            return button
+    return False
 
 
-# 环境变量中读取数据，包含账号密码，和登陆页面测试
-u = os.environ.get("USERNAME")
-p = os.environ.get("PASSWORD")
+def login_button(driver):
+    for selector in ("#login", "button[type='submit'], input[type='submit']", "button"):
+        for button in driver.find_elements(By.CSS_SELECTOR, selector):
+            if not button.is_displayed() or not button.is_enabled():
+                continue
+            if selector != "button" or button.text.strip().lower() in ("登录", "登入", "login", "sign in"):
+                return button
+    return False
 
-if not u or not p:
-    raise RuntimeError(
-        "USERNAME 或 PASSWORD 未设置，请检查 GitHub Actions Secrets。"
-    )
 
-wait = WebDriverWait(driver, 20)
+def check_login_site(driver):
+    # 只向用户指定的网站或已确认的跳转域名提交凭据。
+    url = urlsplit(driver.current_url)
+    if (url.scheme != "https" or url.hostname not in ("neworld.cloud", "neworld.tv")
+            or url.port not in (None, 443)):
+        raise RuntimeError("登录页地址异常，已停止填写账号和密码。")
 
-try:
-    # 打开实际使用的用户界面；未登录时网站可能会跳转到登录页
-    driver.get("https://neworld.cloud/user")
-    time.sleep(5)
 
-    # 账号密码登录版本
-    email_inputs = driver.find_elements(By.ID, "email")
-    password_inputs = driver.find_elements(By.ID, "passwd")
+def main():
+    # 在启动 Chrome 前检查 GitHub Actions Secrets，不输出凭据。
+    u = os.environ.get("USERNAME")
+    p = os.environ.get("PASSWORD")
+    if not u or not p:
+        raise RuntimeError("USERNAME 或 PASSWORD 未设置，请检查 GitHub Actions Secrets。")
 
-    if email_inputs and password_inputs:
-        email_input = wait.until(
-            EC.visibility_of_element_located((By.ID, "email"))
+    # 虚拟出 Chrome 界面，Linux 和 Windows 均由 Selenium Manager 匹配驱动。
+    chrome_options = webdriver.ChromeOptions()
+    chrome_options.add_argument('--no-sandbox')
+    chrome_options.add_argument('--window-size=1420,1080')
+    chrome_options.add_argument('--headless')
+    chrome_options.add_argument('--disable-gpu')
+    driver = webdriver.Chrome(options=chrome_options)
+    wait = WebDriverWait(driver, 20, ignored_exceptions=(StaleElementReferenceException,))
+
+    try:
+        stage = "打开用户中心"
+        driver.get("https://neworld.cloud/user")
+
+        # 未登录时会跳到登录页；已有会话时直接进入用户中心。
+        stage = "等待登录表单或签到按钮"
+        email = EC.visibility_of_element_located((By.ID, "email"))
+        password = EC.visibility_of_element_located((By.ID, "passwd"))
+        state = wait.until(
+            lambda d: checkin_state(d) or (email(d) and password(d) and "login")
         )
-        email_input.clear()
-        email_input.send_keys(u)
+        if state == "login":
+            stage = "填写登录表单"
+            check_login_site(driver)
+            email_input = wait.until(email)
+            email_input.clear()
+            check_login_site(driver)
+            email_input.send_keys(u)
+            password_input = wait.until(password)
+            password_input.clear()
+            check_login_site(driver)
+            password_input.send_keys(p)
+            stage = "等待登录按钮"
+            button = wait.until(login_button)
+            check_login_site(driver)
+            button.click()
 
-        password_input = wait.until(
-            EC.visibility_of_element_located((By.ID, "passwd"))
-        )
-        password_input.clear()
-        password_input.send_keys(p)
+            # 确认登录完成再刷新，避免中断登录跳转。
+            stage = "登录后等待用户中心"
+            wait.until(checkin_state)
 
-        time.sleep(1)
+        # 保留两次刷新，每次都等页面显示签到状态。
+        for i in range(2):
+            stage = f"第 {i + 1} 次刷新后等待签到状态"
+            driver.refresh()
+            state = wait.until(checkin_state)
 
-        # 登录按钮：优先尝试旧 id，再尝试标准 submit 按钮和常见按钮文字
-        login_buttons = driver.find_elements(By.ID, "login")
+        if state == "done":
+            print("页面显示已签到状态，本次无需重复签到。")
+            return
 
-        if not login_buttons:
-            login_buttons = driver.find_elements(
-                By.CSS_SELECTOR,
-                "button[type='submit'], input[type='submit']"
-            )
-
-        if not login_buttons:
-            for button in driver.find_elements(By.TAG_NAME, "button"):
-                button_text = button.text.strip().lower()
-                if button_text in ("登录", "登入", "login", "sign in"):
-                    login_buttons.append(button)
-                    break
-
-        if not login_buttons:
-            print("未找到登录按钮。")
-            print("当前页面：", driver.current_url)
-            print("页面标题：", driver.title)
-            print(
-                "按钮信息：",
-                json.dumps(
-                    [
-                        {
-                            "text": button.text.strip(),
-                            "id": button.get_attribute("id"),
-                            "type": button.get_attribute("type"),
-                        }
-                        for button in driver.find_elements(By.TAG_NAME, "button")
-                    ],
-                    ensure_ascii=False,
-                ),
-            )
-            raise RuntimeError("登录按钮定位失败，请检查页面结构。")
-
-        wait.until(EC.element_to_be_clickable(login_buttons[0])).click()
-        time.sleep(5)
-
-    # 刷新页面，保持原脚本的刷新流程
-    driver.refresh()  # 刷新页面
-
-    driver.refresh()  # 刷新页面
-
-    # time.sleep(5)
-    time.sleep(5)
-
-    # buttons = driver.find_element(By.XPATH, "//button[@id='check-in']")
-    # print('buttons', buttons)
-
-    # 输出页面和按钮元数据用于排查；不输出账号、密码或表单内容
-    print("当前页面：", driver.current_url)
-    print("页面标题：", driver.title)
-    print(
-        "按钮信息：",
-        json.dumps(
-            [
-                {
-                    "text": button.text.strip(),
-                    "id": button.get_attribute("id"),
-                    "type": button.get_attribute("type"),
-                    "displayed": button.is_displayed(),
-                }
-                for button in driver.find_elements(By.TAG_NAME, "button")
-            ],
-            ensure_ascii=False,
-        ),
-    )
-
-    # 如果页面显示已签到状态，就正常结束，避免重复操作
-    done_buttons = [
-        button
-        for button in driver.find_elements(By.ID, "check-in-done")
-        if button.is_displayed()
-    ]
-
-    if done_buttons:
-        print("页面显示已签到状态，本次无需重复签到。")
-    else:
-        # 未签到时使用页面实际的按钮 id：check-in
-        checkin_button = wait.until(
-            EC.element_to_be_clickable((By.ID, "check-in"))
-        )
-        checkin_button.click()  # 点击元素
-
-        # 等待页面更新为已签到状态
-        wait.until(
-            lambda current_driver: any(
-                button.is_displayed()
-                for button in current_driver.find_elements(By.ID, "check-in-done")
-            )
-        )
+        # 只点击一次，即使结果超时也不重复提交。
+        stage = "点击签到按钮"
+        state.click()
+        stage = "等待签到结果（已点击，尚未确认）"
+        wait.until(lambda d: checkin_state(d) == "done")
         print("签到完成，页面已显示已签到状态。")
 
-finally:
-    driver.quit()
+    except TimeoutException as exc:
+        # 不记录完整 URL、表单或页面文本，避免日志泄露个人信息。
+        host = urlsplit(driver.current_url).hostname
+        raise RuntimeError(f"{stage}超时，当前站点：{host}。") from exc
+    finally:
+        driver.quit()
+
+
+if __name__ == "__main__":
+    main()
