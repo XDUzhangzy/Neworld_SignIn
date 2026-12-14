@@ -14,8 +14,80 @@ def checkin_state(driver):
         if button.is_displayed():
             return "done"
     for button in driver.find_elements(By.ID, "check-in"):
-        if button.is_displayed() and button.is_enabled():
+        if button.is_displayed():
             return button
+    return False
+
+
+def reward_options(driver):
+    # 在签到按钮所在的奖励区查找选项，避免误点说明文字和已签到提示。
+    button = checkin_state(driver)
+    if not button or button == "done":
+        return button
+    panels = button.find_elements(
+        By.XPATH,
+        "./ancestor::*[.//*[normalize-space(.)='领取流量'] "
+        "and .//*[normalize-space(.)='领取时长']][1]",
+    )
+    if not panels:
+        return False
+
+    choices = {}
+    for name in ("领取流量", "领取时长"):
+        matches = panels[0].find_elements(
+            By.XPATH,
+            f".//*[normalize-space(.)='{name}' and not(*[normalize-space(.)='{name}'])]",
+        )
+        visible = [item for item in matches if item.is_displayed()]
+        if len(visible) != 1:
+            return False
+        controls = visible[0].find_elements(
+            By.XPATH,
+            "./ancestor-or-self::*[self::label or self::button "
+            "or @role='radio' or @role='button'][1]",
+        )
+        choices[name] = controls[0] if controls else visible[0]
+
+    traffic, duration = choices["领取流量"], choices["领取时长"]
+    if traffic == duration or button in (traffic, duration):
+        return False
+    return button, traffic, duration
+
+
+def selected(driver, option):
+    # label 可能用 for 关联隐藏的单选框，不能仅凭颜色判断。
+    return driver.execute_script("""
+        const el = arguments[0];
+        const radio = el.control || el.querySelector('input[type="radio"]');
+        if (radio && radio.type === 'radio') return radio.checked;
+        for (const key of ['aria-checked', 'aria-pressed', 'aria-selected']) {
+            if (el.hasAttribute(key)) return el.getAttribute(key) === 'true';
+        }
+        return el.matches('.active, .selected') ? true : null;
+    """, option)
+
+
+def traffic_ready(driver):
+    # 选择后页面可能重绘，重新获取提交按钮。任何时长信号都禁止提交。
+    options = reward_options(driver)
+    if not options or options == "done":
+        return options
+    button, traffic, duration = options
+    if not button.is_enabled():
+        return False
+    text = button.text
+    active = selected(driver, traffic)
+    if "时长" in text or selected(driver, duration) or active is False:
+        return False
+    return button if active or "领取流量" in text else False
+
+
+def reward_result(driver):
+    for done in driver.find_elements(By.ID, "check-in-done"):
+        if done.is_displayed():
+            text = done.text
+            if "时长" in text or "领取流量" in text:
+                return text
     return False
 
 
@@ -88,18 +160,29 @@ def main():
         for i in range(2):
             stage = f"第 {i + 1} 次刷新后等待签到状态"
             driver.refresh()
-            state = wait.until(checkin_state)
+            wait.until(checkin_state)
 
-        if state == "done":
+        # 两次刷新都完成后再选奖励，避免刷新将选择恢复为默认值。
+        stage = "定位领取流量和领取时长选项（未提交）"
+        options = wait.until(reward_options)
+        submit = "done"
+        if options != "done":
+            _, traffic, _ = options
+            if not selected(driver, traffic):
+                traffic.click()
+            stage = "确认已选领取流量（未提交）"
+            submit = wait.until(traffic_ready)
+        if submit == "done":
             print("页面显示已签到状态，本次无需重复签到。")
             return
 
-        # 只点击一次，即使结果超时也不重复提交。
-        stage = "点击签到按钮"
-        state.click()
+        # 只提交一次，未确认奖励类型时不重试。
+        stage = "提交领取流量签到"
+        submit.click()
         stage = "等待签到结果（已点击，尚未确认）"
-        wait.until(lambda d: checkin_state(d) == "done")
-        print("签到完成，页面已显示已签到状态。")
+        if "时长" in wait.until(reward_result):
+            raise RuntimeError("页面返回时长奖励，与所选流量不符，请检查用户中心。")
+        print("签到完成，页面已确认领取流量。")
 
     except TimeoutException as exc:
         # 不记录完整 URL、表单或页面文本，避免日志泄露个人信息。
